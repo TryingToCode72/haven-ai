@@ -1,0 +1,96 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install cross compilers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 ninja-build zip
+      - name: Cache engine build
+        uses: actions/cache@v4
+        with:
+          path: .cache/engine-windows
+          key: engine-${{ hashFiles('build/build-engine.sh', 'build/mingw.cmake', 'build/win-compat.h') }}
+      - name: Build engine (llama.cpp for Windows)
+        run: |
+          if [ -f .cache/engine-windows/llama-server.exe ]; then
+            mkdir -p engine && (cd .cache/engine-windows && zip -q -9 ../../engine/engine.zip ./*) && echo windows > engine/TARGET
+          else
+            build/build-engine.sh windows
+          fi
+      - name: Unit checks
+        run: go vet -tags noengine ./... && GOOS=windows go vet ./...
+      - name: Build Haven.exe
+        run: build/build.sh windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Haven-windows
+          path: dist/Haven.exe
+
+  windows-test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haven-windows
+      - name: Self-test (download a tiny model, chat, attach a file, think)
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\haven-selftest"
+          $p = Start-Process -FilePath .\Haven.exe -ArgumentList "--selftest","--data-dir",$data -PassThru -Wait -NoNewWindow
+          Get-Content "$data\selftest.log"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Open the real window and take a screenshot
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\haven-ui"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          '{"onboarded":false,"theme":"light","fontScale":1,"memoryOn":true,"memories":[],"contextSize":16384,"temperature":-1,"enterToSend":true}' | Set-Content "$data\settings.json"
+          Start-Process -FilePath .\Haven.exe -ArgumentList "--data-dir",$data
+          Start-Sleep -Seconds 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:GITHUB_WORKSPACE\windows-window.png")
+          Get-Process | Where-Object { $_.ProcessName -match 'Haven|msedgewebview2' } | Select-Object ProcessName, Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}} | Format-Table
+          Get-Content "$data\haven.log"
+          Stop-Process -Name Haven -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test
+          path: |
+            windows-window.png
+            ${{ runner.temp }}/haven-selftest/selftest.log
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows-test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haven-windows
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum Haven.exe > Haven.exe.sha256
+          gh release create "$GITHUB_REF_NAME" Haven.exe Haven.exe.sha256 --repo "$GITHUB_REPOSITORY" --title "Haven $GITHUB_REF_NAME" --notes "Download Haven.exe and run it. On first start it downloads the AI model you choose."

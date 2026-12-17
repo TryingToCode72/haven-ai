@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F72F0"/>
+      <stop offset="1" stop-color="#2B3FA8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFD58A"/>
+      <stop offset="0.45" stop-color="#F7A531" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#F7A531" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="door" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D2C7A"/>
+      <stop offset="1" stop-color="#16215E"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#tile)"/>
+  <path d="M128 38c-43 0-74 31-74 74v106h148V112c0-43-31-74-74-74z" fill="#fff"/>
+  <path d="M128 68c-27 0-46 19-46 46v104h92V114c0-27-19-46-46-46z" fill="url(#door)"/>
+  <circle cx="128" cy="150" r="44" fill="url(#glow)"/>
+  <circle cx="128" cy="150" r="15" fill="#FFC861"/>
+</svg>
