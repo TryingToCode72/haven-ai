@@ -97,21 +97,13 @@ func pdfText(data []byte) (out string, err error) {
 		if p.V.IsNull() {
 			continue
 		}
-		rows, err := p.GetTextByRow()
+		// Content-stream order is reading order for almost every PDF writer
+		// (row sorting by Y breaks on PDFs with flipped coordinates).
+		txt, err := p.GetPlainText(nil)
 		if err != nil {
 			continue
 		}
-		fmt.Fprintf(&b, "\n[Page %d]\n", i)
-		for _, row := range rows {
-			var line strings.Builder
-			for _, w := range row.Content {
-				line.WriteString(w.S)
-			}
-			if t := strings.TrimSpace(line.String()); t != "" {
-				b.WriteString(t)
-				b.WriteByte('\n')
-			}
-		}
+		fmt.Fprintf(&b, "\n[Page %d]\n%s\n", i, strings.TrimSpace(txt))
 		if b.Len() > maxAttachChars*2 {
 			break
 		}

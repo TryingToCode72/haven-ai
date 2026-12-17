@@ -392,12 +392,14 @@ func (a *App) routes() http.Handler {
 				httpError(w, 400, "That picture is too large (the limit is 20 MB).")
 				return
 			}
-			att.Kind = "image"
-			att.Mime = imageExts[strings.ToLower(filepath.Ext(name))]
-			if att.Mime == "" {
-				att.Mime = http.DetectContentType(head)
+			img, err := normaliseImage(data)
+			if err != nil {
+				httpError(w, 400, firstUpper(err.Error())+".")
+				return
 			}
-			if err := os.WriteFile(filepath.Join(dir, att.ID+".bin"), data, 0o644); err != nil {
+			att.Kind = "image"
+			att.Mime = "image/jpeg"
+			if err := os.WriteFile(filepath.Join(dir, att.ID+".bin"), img, 0o644); err != nil {
 				httpError(w, 500, err.Error())
 				return
 			}

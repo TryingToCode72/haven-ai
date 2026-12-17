@@ -420,7 +420,8 @@ function thinkHTML(m, live) {
 function aiMsgHTML(m, isLast) {
   const st = m.stats || {};
   const stats = st.tokens ? `${st.tps ? st.tps.toFixed(1) + ' tokens/s · ' : ''}${st.tokens} tokens${st.model ? ' · ' + esc(st.model) : ''}` : (st.model ? esc(st.model) : '');
-  const note = m.error ? `<div class="msg-note error" role="alert">${icon('alert', 16)}<span>${esc(m.error)}</span></div>`
+  const note = m.error && m.content && isLast && /length limit/.test(m.error) ? `<div class="msg-note info">${icon('info', 16)}<span style="flex:1">The answer reached its length limit.</span><button class="btn btn-sm btn-outline" data-act="continue">Continue</button></div>`
+    : m.error ? `<div class="msg-note error" role="alert">${icon('alert', 16)}<span>${esc(m.error)}</span></div>`
     : m.stopped ? `<div class="msg-note info">${icon('stop', 14)}<span>Stopped.</span></div>` : '';
   return `<div class="msg ai${isLast ? ' last' : ''}" data-id="${m.id}">
     <div class="ai-mark"><img src="mark.svg" alt=""><span class="glow"></span></div>
@@ -454,6 +455,8 @@ export function renderThread() {
     html += liveHTML(s);
   }
   th.innerHTML = html;
+  // pictures load after layout: keep the view pinned to the newest message
+  $$('img', th).forEach(img => { if (!img.complete) img.addEventListener('load', () => scrollToEnd(), { once: true }); });
   if (s) updateLive(true);
   const ed = $('.edit-box textarea', th);
   if (ed) { autosize(ed); ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
@@ -766,6 +769,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'regen': send({ regenerate: true }); break;
+    case 'continue': send({ content: 'Continue exactly where you stopped.' }); break;
     case 'edit': if (msg) startEdit(msg.id); break;
     case 'edit-cancel': S.editing = null; renderThread(); break;
     case 'edit-save': {

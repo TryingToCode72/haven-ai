@@ -3,7 +3,8 @@ import { $, $$, api, esc, icon, toast, fmtBytes, fmtDuration, fmtWhen, openDialo
 import { S, refreshState, saveSettings, renderApp, renderSidebar, renderModelCard, renderTopbar, renderComposerRow, openChat,
   loadChats, newChat, useModel, installedModels, currentModel, renderContent } from './app.js';
 
-const ramGB = () => (S.system.ramTotal || 0) / 1e9;
+// Windows reports memory in binary units: 16 GB of RAM is 17.2e9 bytes.
+const ramGB = () => (S.system.ramTotal || 0) / 1073741824;
 
 export function modelMeter(n, cls = '') {
   return `<span class="meter ${cls}" aria-hidden="true">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
@@ -11,7 +12,7 @@ export function modelMeter(n, cls = '') {
 
 function recommendedId() {
   const r = ramGB();
-  if (r && r < 9) return 'qwen3.5-4b';
+  if (r && r < 11) return 'qwen3.5-4b';
   return 'qwen3.5-9b';
 }
 
@@ -53,6 +54,7 @@ export function renderOnboarding(root) {
   const existing = $('.onboard', root);
   const state = ready ? 'ready' : dl ? 'downloading' : 'choose';
   if (existing && existing.dataset.state === state && state === 'downloading') { updateObProgress(dl); return; }
+  if (existing && existing.dataset.state === state && state === 'ready') { updateObVision(ready); return; }
   if (existing && existing.dataset.state === state && state !== 'choose') return;
 
   let body;
@@ -92,6 +94,7 @@ export function renderOnboarding(root) {
     body = `
       <div class="big-progress">
         <div class="head" style="margin:0">${icon('checkCircle', 26)}<div class="t"><b>${esc(ready.name)} is ready</b><small>Downloaded and checked. Everything from here runs on this PC.</small></div></div>
+        <p class="ob-vision" hidden></p>
       </div>
       <div class="cta"><button class="btn btn-primary btn-lg" data-ob-start autofocus>${icon('sparkles', 18)}Start chatting</button></div>`;
   }
@@ -103,9 +106,17 @@ export function renderOnboarding(root) {
       ${body}
     </div></main>`;
   if (state === 'downloading') updateObProgress(dl);
+  if (state === 'ready') updateObVision(ready);
   wireOnboarding(root);
 }
 
+function updateObVision(m) {
+  const el = $('.ob-vision'); if (!el) return;
+  const d = m.download;
+  const busy = d && !m.visionReady && d.phase !== 'error';
+  el.hidden = !busy;
+  if (busy) el.textContent = `Picture reading is still downloading in the background (${Math.max(0, Math.floor(100 * (d.done - (m.main?.size || 0)) / Math.max(1, m.vision?.size || d.total)))}%). You can start chatting now.`;
+}
 function updateObProgress(dl) {
   const i = dlInfo(dl); if (!i) return;
   const bar = $('.onboard .progress');

@@ -122,6 +122,16 @@ func main() {
 		}
 	})
 
+	// a model file already in the folder (copied in by hand, or the selected one was deleted): use it
+	if st := app.store.Settings(); st.ModelID == "" || !modelOnDisk(app, st.ModelID) {
+		for _, m := range app.modelViews() {
+			if m.Installed {
+				_, _ = app.store.UpdateSettings(func(s *Settings) { s.ModelID = m.ID })
+				break
+			}
+		}
+	}
+
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {
 		fatal("Haven can't start its local server:\n" + err.Error())

@@ -269,6 +269,8 @@ kbd {
 .msg-note.error { background: var(--danger-soft); color: var(--danger); }
 .msg-note.info { background: var(--surface); color: var(--text-2); }
 .msg-note .ico { margin-top: 2px; }
+.msg-note .btn { margin: -4px -4px -4px 0; }
+.msg-note.info { align-items: center; }
 
 /* ---------- markdown ---------- */
 .md { font-size: 1.07em; line-height: 1.7; overflow-wrap: anywhere; }
@@ -524,6 +526,7 @@ pre.log { font-family: var(--mono); font-size: 11.5px; line-height: 1.5; backgro
 .big-progress { padding: 22px; border-radius: 16px; border: 1px solid var(--line); background: var(--raised); box-shadow: var(--shadow); }
 .big-progress .progress { height: 10px; }
 .big-progress .head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.ob-vision { margin: 12px 0 0 38px; font-size: 13px; color: var(--muted); }
 .big-progress .head .t { flex: 1; }
 .big-progress .head b { display: block; font-size: 1.05em; }
 .big-progress .head small { color: var(--muted); }
