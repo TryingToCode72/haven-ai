@@ -175,11 +175,20 @@ func runSelfTest(app *App, base string) int {
 	logf("ok   read an attached file (%q)", strings.TrimSpace(text))
 
 	// 6. thinking mode streams reasoning separately
-	_, msg, err = ask(chat.ID, map[string]any{"content": "Is 91 a prime number? Answer yes or no.", "think": true})
-	if err != nil {
+	// The tiny test model sometimes thinks in circles until the length limit; that still proves the
+	// reasoning stream works, which is what this step checks.
+	_, msg, err = ask(chat.ID, map[string]any{"content": "What is 7 times 6? Reply with just the number.", "think": true})
+	if err != nil && !(strings.Contains(err.Error(), "length limit") && msg.Reasoning != "") {
 		return fail("think", err)
 	}
-	logf("ok   thinking mode (%d chars of reasoning, answer %q)", len(msg.Reasoning), firstLine(msg.Content))
+	if msg.Reasoning == "" {
+		return fail("think", "no reasoning was streamed")
+	}
+	if msg.Content == "" {
+		logf("ok   thinking mode (%d chars of reasoning; the tiny test model hit the length limit before answering)", len(msg.Reasoning))
+	} else {
+		logf("ok   thinking mode (%d chars of reasoning, answer %q)", len(msg.Reasoning), firstLine(msg.Content))
+	}
 
 	// 7. saved to disk
 	saved, ok := app.store.Get(chat.ID)
