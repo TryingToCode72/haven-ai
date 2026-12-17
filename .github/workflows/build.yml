@@ -69,6 +69,13 @@ jobs:
           $g = [System.Drawing.Graphics]::FromImage($bmp)
           $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("$env:GITHUB_WORKSPACE\windows-window.png")
+          # also print a small JPEG into the log, so the screen can be checked without downloading artifacts
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+          $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]80)
+          $bmp.Save("$env:RUNNER_TEMP\shot.jpg", $enc, $ep)
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:RUNNER_TEMP\shot.jpg"))
+          for ($i = 0; $i -lt $b64.Length; $i += 4000) { Write-Output ("SHOTB64:" + $b64.Substring($i, [Math]::Min(4000, $b64.Length - $i))) }
           Get-Process | Where-Object { $_.ProcessName -match 'Haven|msedgewebview2' } | Select-Object ProcessName, Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}} | Format-Table
           Get-Content "$data\haven.log"
           Stop-Process -Name Haven -ErrorAction SilentlyContinue
