@@ -64,7 +64,7 @@ var catalog = []CatalogModel{
 		Main:   ModelFile{hf("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Qwen3.5-9B-Q4_K_M.gguf"), "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"},
 		Vision: ModelFile{hf("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "mmproj-F16.gguf"), "Qwen3.5-9B-mmproj-F16.gguf", 918166080, "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"},
 		Think:  true,
-		Chat:   Sampling{0.7, 0.8, 20, 0, 1.0}, Thinking: Sampling{0.6, 0.95, 20, 0, 0},
+		Chat:   Sampling{0.7, 0.8, 20, 0, 1.5}, Thinking: Sampling{1.0, 0.95, 20, 0, 1.5},
 	},
 	{
 		ID: "gemma-4-e4b", Name: "Gemma 4 E4B", Family: "Gemma 4 by Google",
@@ -84,7 +84,7 @@ var catalog = []CatalogModel{
 		Main:   ModelFile{hf("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523", "Qwen3.5-4B-Q4_K_M.gguf"), "Qwen3.5-4B-Q4_K_M.gguf", 2740937888, "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"},
 		Vision: ModelFile{hf("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523", "mmproj-F16.gguf"), "Qwen3.5-4B-mmproj-F16.gguf", 672423616, "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"},
 		Think:  true,
-		Chat:   Sampling{0.7, 0.8, 20, 0, 1.0}, Thinking: Sampling{0.6, 0.95, 20, 0, 0},
+		Chat:   Sampling{0.7, 0.8, 20, 0, 1.5}, Thinking: Sampling{1.0, 0.95, 20, 0, 1.5},
 	},
 }
 
@@ -92,7 +92,7 @@ var catalog = []CatalogModel{
 var testModel = CatalogModel{
 	ID: "qwen3.5-0.8b", Name: "Qwen3.5 0.8B (test)", Family: "Qwen3.5", RAMGB: 1, Quality: 1, SpeedScore: 5,
 	Main:  ModelFile{hf("unsloth/Qwen3.5-0.8B-GGUF", "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0", "Qwen3.5-0.8B-Q4_K_M.gguf"), "Qwen3.5-0.8B-Q4_K_M.gguf", 532517120, "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"},
-	Think: true, Chat: Sampling{0.7, 0.8, 20, 0, 1.0}, Thinking: Sampling{0.6, 0.95, 20, 0, 0},
+	Think: true, Chat: Sampling{0.7, 0.8, 20, 0, 1.5}, Thinking: Sampling{1.0, 0.95, 20, 0, 1.5},
 }
 
 // ---------- download manager ----------
