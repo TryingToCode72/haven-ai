@@ -78,29 +78,6 @@ jobs:
           for ($i = 0; $i -lt $b64.Length; $i += 4000) { Write-Output ("SHOTB64:" + $b64.Substring($i, [Math]::Min(4000, $b64.Length - $i))) }
           Get-Process | Where-Object { $_.ProcessName -match 'Haven|msedgewebview2' } | Select-Object ProcessName, Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}} | Format-Table
           Get-Content "$data\haven.log"
-          Stop-Process -Name Haven -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-test
-          path: |
-            windows-window.png
-            ${{ runner.temp }}/haven-selftest/selftest.log
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, windows-test]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Haven-windows
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha256sum Haven.exe > Haven.exe.sha256
-          gh release create "$GITHUB_REF_NAME" Haven.exe Haven.exe.sha256 --repo "$GITHUB_REPOSITORY" --title "Haven $GITHUB_REF_NAME" --notes "Download Haven.exe and run it. On first start it downloads the AI model you choose."
       - name: Import a model file - the Windows file dialog opens and can be cancelled
         shell: pwsh
         run: |
@@ -128,3 +105,26 @@ jobs:
           Write-Output "PICK RESULT: $r"
           Get-Content "$data\haven.log" -Tail 20
           if ("$r" -notmatch 'cancelled') { exit 1 }
+          Stop-Process -Name Haven -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test
+          path: |
+            windows-window.png
+            ${{ runner.temp }}/haven-selftest/selftest.log
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows-test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Haven-windows
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum Haven.exe > Haven.exe.sha256
+          gh release create "$GITHUB_REF_NAME" Haven.exe Haven.exe.sha256 --repo "$GITHUB_REPOSITORY" --title "Haven $GITHUB_REF_NAME" --notes "Download Haven.exe and run it. On first start it downloads the AI model you choose."
