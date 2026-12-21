@@ -87,6 +87,11 @@ func runSelfTest(app *App, base string) int {
 	}
 	_, _ = app.store.UpdateSettings(func(s *Settings) { s.ModelID = m.ID; s.ContextSize = 8192 })
 
+	// 2b. importing a model file from elsewhere: a damaged copy is refused, a good one goes in
+	if err := selfTestImport(app, call, logf); err != nil {
+		return fail("import", err)
+	}
+
 	// 3. engine
 	t0 := time.Now()
 	app.startEngineForSettings()
@@ -152,6 +157,16 @@ func runSelfTest(app *App, base string) int {
 	report["tps"] = msg.Stats.TPS
 	logf("ok   chat answered %q at %.1f tokens/s", strings.TrimSpace(text), msg.Stats.TPS)
 
+	// 4b. "try again" keeps the earlier answer as a version
+	_, msg, err = ask(chat.ID, map[string]any{"regenerate": true})
+	if err != nil {
+		return fail("regenerate", err)
+	}
+	if len(msg.Versions) != 2 || msg.Cur != 1 {
+		return fail("regenerate", fmt.Sprintf("expected 2 versions, got %d (cur %d)", len(msg.Versions), msg.Cur))
+	}
+	logf("ok   regenerate kept both answers as versions")
+
 	// 5. attachment
 	var mb bytes.Buffer
 	mw := multipart.NewWriter(&mb)
@@ -209,6 +224,65 @@ func runSelfTest(app *App, base string) int {
 	_ = os.WriteFile(filepath.Join(app.dataDir, "selftest.json"), b, 0o644)
 	logf("PASS")
 	return 0
+}
+
+func selfTestImport(app *App, call func(method, path string, body io.Reader, ctype string) (*http.Response, error), logf func(string, ...any)) error {
+	m := testModel
+	installed := filepath.Join(app.modelsDir(), m.Main.Name)
+	src := filepath.Join(app.dataDir, "usb-stick", "Downloaded model.gguf")
+	_ = os.MkdirAll(filepath.Dir(src), 0o755)
+	data, err := os.ReadFile(installed)
+	if err != nil {
+		return err
+	}
+	run := func(path string) (*ImportState, error) {
+		b, _ := json.Marshal(map[string]any{"path": path})
+		r, err := call("POST", "api/models/import", bytes.NewReader(b), "application/json")
+		if err != nil {
+			return nil, err
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			return nil, fmt.Errorf("import refused: %s", body)
+		}
+		for i := 0; i < 600 && app.imp.Busy(); i++ {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return app.imp.State(), nil
+	}
+	// damaged: one byte changed in the middle
+	bad := append([]byte{}, data...)
+	bad[len(bad)/2] ^= 0x5a
+	if err := os.WriteFile(src, bad, 0o644); err != nil {
+		return err
+	}
+	if err := os.Remove(installed); err != nil {
+		return err
+	}
+	st, err := run(src)
+	if err != nil {
+		return err
+	}
+	if st.Phase != "error" || fileComplete(app.modelsDir(), m.Main) {
+		return fmt.Errorf("a damaged file was accepted (%s)", st.Phase)
+	}
+	logf("ok   import refused a damaged copy (%s)", st.Error)
+	// good copy, under another name
+	if err := os.WriteFile(src, data, 0o644); err != nil {
+		return err
+	}
+	t0 := time.Now()
+	st, err = run(src)
+	if err != nil {
+		return err
+	}
+	if st.Phase != "done" || !fileComplete(app.modelsDir(), m.Main) {
+		return fmt.Errorf("import failed: %s %s", st.Phase, st.Error)
+	}
+	_ = os.RemoveAll(filepath.Dir(src))
+	logf("ok   imported and verified %s from another folder in %s", m.Main.Name, time.Since(t0).Round(100*time.Millisecond))
+	return nil
 }
 
 func firstLine(s string) string {

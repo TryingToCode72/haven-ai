@@ -171,7 +171,7 @@ export function openDialog(html, { cls = '', onClose, label = 'Dialog' } = {}) {
       else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
     }
   });
-  setTimeout(() => (dlg.querySelector('[autofocus]') || dlg.querySelector('input, textarea, button:not([data-close])'))?.focus(), 30);
+  setTimeout(() => (dlg.querySelector('[autofocus]') || dlg.querySelector('input, textarea, button:not([data-close])'))?.focus({ preventScroll: true }), 30);
   return { dlg, close };
 }
 export const anyDialogOpen = () => dialogStack.length > 0;

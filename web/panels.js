@@ -1,5 +1,7 @@
 // Onboarding, Models, Settings, Search and Shortcuts.
-import { $, $$, api, esc, icon, toast, fmtBytes, fmtDuration, fmtWhen, openDialog, confirmDialog, closeTopDialog } from './util.js';
+import { $, $$, api, esc, icon, toast, fmtBytes, fmtDuration, fmtWhen, openDialog, confirmDialog, closeTopDialog, token } from './util.js';
+import { STYLES, voices } from './extras.js';
+import { openImport, importStripHTML, importBusy } from './importer.js';
 import { S, refreshState, saveSettings, renderApp, renderSidebar, renderModelCard, renderTopbar, renderComposerRow, openChat,
   loadChats, newChat, useModel, installedModels, currentModel, renderContent } from './app.js';
 
@@ -43,7 +45,7 @@ function factsHTML(m) {
 }
 
 // ---------- onboarding ----------
-let obChoice = null;
+let obChoice = null, lastObHTML = '';
 export function renderOnboarding(root) {
   root.className = '';
   const dl = S.models.find(m => m.download && m.download.phase !== 'done');
@@ -60,6 +62,7 @@ export function renderOnboarding(root) {
   let body;
   if (state === 'choose') {
     body = `
+      ${importStripHTML()}
       <p class="step-title">Choose the AI model to download</p>
       <div class="models" role="radiogroup" aria-label="Model">
         ${S.models.filter(m => !m.custom).map(m => `
@@ -71,6 +74,8 @@ export function renderOnboarding(root) {
             ${factsHTML(m)}
           </button>`).join('')}
       </div>
+      <div class="ob-import">${icon('usb', 18)}<span class="grow"><b>No internet on this PC?</b> Download the model on another computer, then import the file.</span>
+        <button class="btn btn-outline btn-sm" data-ob-import>${icon('hardDrive', 15)}Import a model file</button></div>
       ${free && choice && free < choice.downloadBytes + 3e8 ? `<div class="callout warn" style="margin-top:14px">${icon('alert', 18)}<span>This PC has ${fmtBytes(free)} free, and ${esc(choice.name)} needs ${fmtBytes(choice.downloadBytes)}. Free up some space or pick a smaller model.</span></div>` : ''}
       <div class="cta">
         <button class="btn btn-primary btn-lg" data-ob-download>${icon('download', 18)}Download ${esc(choice?.name || '')}</button>
@@ -98,13 +103,23 @@ export function renderOnboarding(root) {
       </div>
       <div class="cta"><button class="btn btn-primary btn-lg" data-ob-start autofocus>${icon('sparkles', 18)}Start chatting</button></div>`;
   }
-  root.innerHTML = `<main class="onboard" data-state="${state}"><div class="onboard-inner">
+  const html = `<main class="onboard" data-state="${state}"><div class="onboard-inner">
       <img class="mark-lg" src="mark.svg" alt="">
       <h1>${state === 'ready' ? 'All set' : 'Welcome to Haven'}</h1>
       <p class="lead">A private AI assistant that runs entirely on your computer. It reads your files, writes, explains and codes, and nothing you type ever leaves this PC.</p>
       <div class="promises"><span>${icon('check', 16)}Works offline</span><span>${icon('check', 16)}No account</span><span>${icon('check', 16)}Free, open models</span><span>${icon('check', 16)}Your chats stay on this PC</span></div>
       ${body}
     </div></main>`;
+  // Polling calls this every few seconds: only redraw when something changed, and keep the
+  // scroll position (redrawing used to throw the page back to the top).
+  if (existing && html === lastObHTML) return;
+  const top = existing && existing.dataset.state === state ? existing.scrollTop : 0;
+  const focusSel = document.activeElement?.dataset?.obPick ? `[data-ob-pick="${document.activeElement.dataset.obPick}"]` : null;
+  root.innerHTML = html;
+  lastObHTML = html;
+  const ob = $('.onboard', root);
+  if (top) ob.scrollTop = top;
+  if (focusSel) $(focusSel, root)?.focus({ preventScroll: true });
   if (state === 'downloading') updateObProgress(dl);
   if (state === 'ready') updateObVision(ready);
   wireOnboarding(root);
@@ -135,7 +150,8 @@ function updateObProgress(dl) {
 function wireOnboarding(root) {
   root.onclick = async e => {
     const pick = e.target.closest('[data-ob-pick]');
-    if (pick) { obChoice = pick.dataset.obPick; renderOnboarding(root); $(`[data-ob-pick="${obChoice}"]`)?.focus(); return; }
+    if (pick) { obChoice = pick.dataset.obPick; renderOnboarding(root); $(`[data-ob-pick="${obChoice}"]`)?.focus({ preventScroll: true }); return; }
+    if (e.target.closest('[data-ob-import]') || e.target.closest('[data-show-import]')) { openImport(); return; }
     if (e.target.closest('[data-ob-download]')) {
       try { await api(`models/${obChoice}/download`, { method: 'POST' }); await saveSettings({ modelId: obChoice }); await refreshState(); }
       catch (err) { toast(err.message, 'alert'); }
@@ -160,7 +176,7 @@ function wireOnboarding(root) {
       e.preventDefault();
       const all = $$('[role="radio"]', root); const i = all.indexOf(r);
       const n = all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length];
-      obChoice = n.dataset.obPick; renderOnboarding(root); $(`[data-ob-pick="${obChoice}"]`)?.focus();
+      obChoice = n.dataset.obPick; renderOnboarding(root); $(`[data-ob-pick="${obChoice}"]`)?.focus({ preventScroll: true });
     }
   };
 }
@@ -170,18 +186,33 @@ export function openModels(focusId) {
   const { dlg, close } = openDialog(`
     <div class="dialog-head"><h2>Models</h2><button class="icon-btn" data-close aria-label="Close">${icon('x')}</button></div>
     <div class="dialog-body"><div class="models-body"></div></div>`, { cls: 'wide', label: 'Models', onClose: () => window.removeEventListener('haven:state', draw) });
+  let lastHTML = '';
   const draw = () => {
     const box = $('.models-body', dlg);
     if (!box) return;
     const e = S.engine;
     const free = S.system.diskFree;
     const cur = currentModel();
-    box.innerHTML = `
+    const html = `
+      ${importStripHTML()}
       <p>Models are the AI "brains" Haven runs. Bigger ones answer better but slower. Only the selected model uses memory.
       ${ramGB() ? `This PC has ${ramGB().toFixed(0)} GB of memory${free ? ` and ${fmtBytes(free)} of free disk space` : ''}.` : ''}</p>
       <div class="models">${S.models.map(m => card(m, e, cur)).join('')}</div>
-      <div class="callout" style="margin-top:16px">${icon('folder', 18)}<span style="flex:1">Have another GGUF model? Put the file in the models folder and it shows up here.</span>
-        <button class="btn btn-sm btn-outline" data-open-models>Open models folder</button></div>`;
+      <div class="offline-card">
+        <span class="oc-ico">${icon('usb', 20)}</span>
+        <div class="grow"><b>Install without internet</b><small>Download a model file on any computer, copy it here (a USB stick works), and import it. Haven checks it against the official file. Other GGUF models can be imported too.</small></div>
+        <div class="oc-actions"><button class="btn btn-primary btn-sm" data-import ${importBusy() ? 'disabled' : ''}>${icon('hardDrive', 15)}Import a model file</button>
+        <button class="btn btn-ghost btn-sm" data-import-links>${icon('link', 15)}Download links</button>
+        <button class="icon-btn sm" data-open-models data-tip="Open the models folder" aria-label="Open the models folder">${icon('folder', 16)}</button></div>
+      </div>`;
+    // redrawn on every state poll: skip when nothing changed and keep the scroll position
+    if (html === lastHTML) return;
+    lastHTML = html;
+    const sc = box.closest('.dialog-body'), top = sc.scrollTop;
+    const fk = document.activeElement && dlg.contains(document.activeElement) ? focusKey(document.activeElement) : null;
+    box.innerHTML = html;
+    sc.scrollTop = top;
+    if (fk) box.querySelector(fk)?.focus({ preventScroll: true });
     if (focusId) { box.querySelector(`[data-mid="${focusId}"]`)?.scrollIntoView({ block: 'center' }); focusId = null; }
   };
   const card = (m, e, cur) => {
@@ -230,10 +261,22 @@ export function openModels(focusId) {
         await api(`models/${encodeURIComponent(b.dataset.rm)}`, { method: 'DELETE' });
         toast(`${m.name} deleted`, 'trash');
       } else if (b.hasAttribute('data-open-models')) { await api('open', { method: 'POST', body: { what: 'models' } }); }
+      else if (b.hasAttribute('data-import') || b.hasAttribute('data-import-links') || b.hasAttribute('data-show-import')) { openImport(); return; }
       else return;
       setTimeout(refreshState, 200);
     } catch (err) { toast(err.message, 'alert'); }
   });
+}
+
+// a selector that finds the same button after a redraw
+function focusKey(el) {
+  for (const k of ['dl', 'dlPause', 'use', 'rm']) if (el.dataset?.[k]) return `[data-${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${CSS.escape(el.dataset[k])}"]`;
+  for (const a of ['data-import', 'data-import-links', 'data-open-models', 'data-show-import']) if (el.hasAttribute?.(a)) return `[${a}]`;
+  return null;
+}
+
+function voiceOptions() {
+  return voices().map(v => `<option value="${esc(v.name)}" ${S.settings.voice === v.name ? 'selected' : ''}>${esc(v.name.replace(/^Microsoft\s+/, '').replace(/\s+-\s+/, ' · '))} (${esc(v.lang)})</option>`).join('');
 }
 
 // ---------- settings ----------
@@ -259,6 +302,10 @@ export function openSettings(section = 'general') {
       <div class="setting"><div class="lbl"><b>Theme</b></div>${seg('theme', [['system', 'System', 'monitor'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']])}</div>
       <div class="setting"><div class="lbl"><b>Text size</b><small>Makes everything in Haven bigger or smaller.</small></div>${seg('fontScale', [[0.9, 'Small'], [1, 'Default'], [1.12, 'Large'], [1.25, 'Larger']])}</div>
       <div class="setting"><div class="lbl"><b>Reduce motion</b><small>Turns off animations. Haven also follows the Windows setting.</small></div>${sw('reduceMotion')}</div>
+      <h3>Read aloud</h3>
+      <div class="setting"><div class="lbl"><b>Voice</b><small>Used by the speaker button under answers. Voices come from Windows and work offline. Automatic picks one that matches the answer's language.</small></div>
+        <select class="field" style="width:auto;max-width:260px" id="s-voice" aria-label="Voice"><option value="">Automatic</option>${voiceOptions()}</select></div>
+      <div class="setting"><div class="lbl"><b>Reading speed</b></div>${seg('voiceRate', [[0.85, 'Slower'], [1, 'Normal'], [1.2, 'Faster'], [1.45, 'Fast']])}</div>
       <h3>Typing</h3>
       <div class="setting"><div class="lbl"><b>Enter sends the message</b><small>When off, use Ctrl+Enter to send and Enter for a new line. Shift+Enter always adds a new line.</small></div>${sw('enterToSend')}</div>`,
     personal: () => `
@@ -266,7 +313,10 @@ export function openSettings(section = 'general') {
         <input id="s-name" class="field" maxlength="60" value="${esc(S.settings.name || '')}" placeholder="Your name"></div>
       <div class="setting col"><label class="lbl" for="s-ins"><b>Custom instructions</b><small>How should Haven answer? For example: "Keep answers short. I write in Hebrew and English. Prices are in shekels."</small></label>
         <textarea id="s-ins" class="field" maxlength="3000" placeholder="Anything Haven should always keep in mind">${esc(S.settings.instructions || '')}</textarea>
-        <div style="display:flex;justify-content:flex-end"><span class="save-state" style="color:var(--muted);font-size:.86em"></span></div></div>`,
+        <div style="display:flex;justify-content:flex-end"><span class="save-state" style="color:var(--muted);font-size:.86em"></span></div></div>
+      <div class="setting col"><div class="lbl"><b>Answer style</b><small>How answers are written. You can also change it from the Style button next to the message box.</small></div>
+        <div class="style-grid" role="radiogroup" aria-label="Answer style">${STYLES.map(st => `<button role="radio" class="style-opt" data-set="style" data-val='${JSON.stringify(st.id)}' aria-checked="${(S.settings.style || '') === st.id}">
+          ${icon(st.icon, 18)}<span><b>${esc(st.label)}</b><small>${esc(st.desc)}</small></span></button>`).join('')}</div></div>`,
     memory: () => `
       <div class="setting"><div class="lbl"><b>Use memory</b><small>Haven remembers the facts below in every chat. Save new ones from any of your messages with the bookmark button.</small></div>${sw('memoryOn')}</div>
       <div class="setting col"><div class="mem-add"><input class="field" id="mem-new" maxlength="500" placeholder="Add a memory, e.g. I prefer metric units"><button class="btn btn-primary" data-mem-add>Add</button></div>
@@ -291,6 +341,10 @@ export function openSettings(section = 'general') {
       <div class="callout">${icon('shield', 18)}<span>Haven never sends your chats, files or memories anywhere. The only time it goes online is to download a model you choose.</span></div>
       <div class="setting"><div class="lbl"><b>Data folder</b><small>${esc(S.system.dataDir || '')}</small></div><button class="btn btn-outline btn-sm" data-open-data>${icon('folder', 15)}Open</button></div>
       <div class="setting"><div class="lbl"><b>Models folder</b><small>${esc(S.system.modelsDir || '')}</small></div><button class="btn btn-outline btn-sm" data-open-models>${icon('folder', 15)}Open</button></div>
+      <h3>Backup</h3>
+      <div class="setting"><div class="lbl"><b>Back up your chats</b><small>Saves every chat, its attachments and your memories in one .zip file. Keep it safe, or use it to move Haven to another PC.</small></div><button class="btn btn-outline btn-sm" data-backup>${icon('archive', 15)}Back up</button></div>
+      <div class="setting"><div class="lbl"><b>Restore from a backup</b><small>Adds the chats and memories from a Haven backup. Chats you already have are left as they are.</small></div><button class="btn btn-outline btn-sm" data-restore>${icon('archiveRestore', 15)}Restore…</button></div>
+      <h3>Danger zone</h3>
       <div class="setting"><div class="lbl"><b>Delete all chats</b><small>Removes every chat and attachment from this PC. Memories and settings stay.</small></div><button class="btn btn-sm btn-text-danger" data-del-all>Delete all</button></div>`,
     about: () => `
       <div style="display:flex;align-items:center;gap:14px;margin:6px 0 16px"><img src="mark.svg" alt="" style="width:48px;height:48px;border-radius:13px">
@@ -304,8 +358,11 @@ export function openSettings(section = 'general') {
     const st = { ready: 'Running', loading: 'Loading the model', extracting: 'Preparing', error: 'Stopped with an error', off: 'Not running' }[e.state] || e.state;
     return `${st}${e.threads ? ` · ${e.threads} writing threads` : ''}${e.ctx ? ` · ${Math.round(e.ctx / 1024)}K memory` : ''}${e.rssBytes ? ` · ${fmtBytes(e.rssBytes)} in use` : ''}${e.vision ? ' · pictures on' : ''}`;
   }
+  let drawn = '';
   const draw = () => {
+    const top = drawn === cur ? pane.scrollTop : 0;
     pane.innerHTML = views[cur]();
+    pane.scrollTop = top; drawn = cur;
     $$('nav [data-sec]', dlg).forEach(b => b.setAttribute('aria-selected', b.dataset.sec === cur));
     if (cur === 'about') api('engine/log', { raw: true }).then(r => r.text()).then(t => { const l = $('#eng-log'); if (l) { l.textContent = t.trim().split('\n').slice(-60).join('\n') || 'The engine has not started yet.'; l.scrollTop = l.scrollHeight; } });
     wire();
@@ -320,6 +377,8 @@ export function openSettings(section = 'general') {
     };
     if (temp) temp.oninput = () => { const v = +temp.value; $('#s-temp-v').textContent = v < 0 ? 'Auto' : v.toFixed(1); clearTimeout(saveT); saveT = setTimeout(() => saveSettings({ temperature: v < 0 ? -1 : v }), 300); };
     if (thr) thr.onchange = async () => { await saveSettings({ threads: +thr.value }); toast('The engine will restart with the new setting'); };
+    const voice = $('#s-voice', pane);
+    if (voice) voice.onchange = () => saveSettings({ voice: voice.value });
     if (memNew) memNew.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('[data-mem-add]', pane).click(); } };
   };
   dlg.addEventListener('click', async e => {
@@ -349,6 +408,26 @@ export function openSettings(section = 'general') {
     if (b.hasAttribute('data-open-data')) { api('open', { method: 'POST', body: { what: 'data' } }).catch(err => toast(err.message, 'alert')); return; }
     if (b.hasAttribute('data-open-models')) { api('open', { method: 'POST', body: { what: 'models' } }).catch(err => toast(err.message, 'alert')); return; }
     if (b.hasAttribute('data-shortcuts')) { openShortcuts(); return; }
+    if (b.hasAttribute('data-backup')) {
+      const a = document.createElement('a'); a.href = `/api/backup?token=${token}`; a.download = '';
+      document.body.append(a); a.click(); a.remove(); toast('Backup saved to your Downloads folder', 'archive'); return;
+    }
+    if (b.hasAttribute('data-restore')) {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.zip';
+      inp.onchange = async () => {
+        const f = inp.files[0]; if (!f) return;
+        b.disabled = true; b.innerHTML = '<span class="spinner"></span>Restoring…';
+        try {
+          const r = await fetch('/api/restore', { method: 'POST', headers: { 'X-Haven-Token': token }, body: f });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || 'The restore failed.');
+          await loadChats(); await refreshState();
+          toast(d.chats || d.memories ? `Restored ${d.chats} chat${d.chats === 1 ? '' : 's'}${d.memories ? ` and ${d.memories} memor${d.memories === 1 ? 'y' : 'ies'}` : ''}` : 'Nothing new: those chats are already here', 'archiveRestore');
+        } catch (err) { toast(err.message, 'alert'); }
+        draw();
+      };
+      inp.click(); return;
+    }
     if (b.hasAttribute('data-del-all')) {
       if (!await confirmDialog({ title: 'Delete all chats?', body: `All ${S.chats.length} chats and their attachments will be deleted from this PC. This can't be undone.`, ok: 'Delete all' })) return;
       await api('chats/all', { method: 'DELETE' }); await loadChats(); newChat(); toast('All chats deleted', 'trash');
@@ -403,7 +482,7 @@ export function openSearch() {
 export function openShortcuts() {
   const rows = [['New chat', 'Ctrl+N'], ['Search chats', 'Ctrl+K'], ['Show or hide the sidebar', 'Ctrl+B'], ['Settings', 'Ctrl+,'],
     ['Send', 'Enter'], ['New line', 'Shift+Enter'], ['Stop answering', 'Esc'], ['Edit your last message', '↑ in an empty box'],
-    ['Copy the last answer', 'Ctrl+Shift+C'], ['Keyboard shortcuts', 'Ctrl+/']];
+    ['Copy the last answer', 'Ctrl+Shift+C'], ['Temporary chat', 'Ctrl+Shift+O'], ['Print or save as PDF', 'Ctrl+P'], ['Keyboard shortcuts', 'Ctrl+/']];
   openDialog(`<div class="dialog-head"><h2>Keyboard shortcuts</h2><button class="icon-btn" data-close aria-label="Close">${icon('x')}</button></div>
     <div class="dialog-body">${rows.map(([l, k]) => `<div class="setting" style="padding:10px 0"><span class="lbl">${esc(l)}</span>
       <span>${k.split('+').map(x => `<kbd>${esc(x)}</kbd>`).join(' + ')}</span></div>`).join('')}</div>`, { label: 'Keyboard shortcuts' });

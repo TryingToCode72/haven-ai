@@ -69,6 +69,7 @@ func runWindow(app *App, url string) bool {
 	}
 	defer wv.Destroy()
 	hwnd := uintptr(wv.Window())
+	dialogOwner = hwnd
 	wv.SetSize(820, 560, webview2.HintMin)
 	app.onTheme = func(dark bool) { wv.Dispatch(func() { setDarkTitleBar(hwnd, dark) }) }
 	app.onFocus = func() {

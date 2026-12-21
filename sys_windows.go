@@ -3,8 +3,13 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -163,3 +168,94 @@ func openURL(u string) error {
 }
 
 func openFolder(p string) error { return openURL(p) }
+
+func sameDevice(a, b string) bool { return false }
+
+var (
+	comdlg32               = windows.NewLazySystemDLL("comdlg32.dll")
+	procGetOpenFileNameW   = comdlg32.NewProc("GetOpenFileNameW")
+	procCommDlgExtendedErr = comdlg32.NewProc("CommDlgExtendedError")
+	ole32                  = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx     = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize     = ole32.NewProc("CoUninitialize")
+	dialogOwner            uintptr // the Haven window, set by runWindow
+)
+
+// openFileNameW is OPENFILENAMEW (152 bytes on 64-bit Windows).
+type openFileNameW struct {
+	StructSize    uint32
+	Owner         uintptr
+	Instance      uintptr
+	Filter        *uint16
+	CustomFilter  *uint16
+	MaxCustFilter uint32
+	FilterIndex   uint32
+	File          *uint16
+	MaxFile       uint32
+	FileTitle     *uint16
+	MaxFileTitle  uint32
+	InitialDir    *uint16
+	Title         *uint16
+	Flags         uint32
+	FileOffset    uint16
+	FileExtension uint16
+	DefExt        *uint16
+	CustData      uintptr
+	Hook          uintptr
+	TemplateName  *uint16
+	Reserved      uintptr
+	Reserved2     uint32
+	FlagsEx       uint32
+}
+
+// pickModelFile shows the Windows "Open" dialog for a .gguf file.
+// It returns "" if the person cancels.
+func pickModelFile() (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// The dialog needs a single-threaded COM apartment on its own OS thread.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		procCoInitializeEx.Call(0, 0x2|0x4) // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+		defer procCoUninitialize.Call()
+
+		buf := make([]uint16, 32768)
+		filter := utf16z("AI model files (*.gguf)\x00*.gguf\x00All files (*.*)\x00*.*\x00")
+		title, _ := windows.UTF16PtrFromString("Import a model file")
+		var initial *uint16
+		if h, err := os.UserHomeDir(); err == nil {
+			if st, err := os.Stat(filepath.Join(h, "Downloads")); err == nil && st.IsDir() {
+				initial, _ = windows.UTF16PtrFromString(filepath.Join(h, "Downloads"))
+			}
+		}
+		ofn := openFileNameW{
+			Owner: dialogOwner, Filter: &filter[0], FilterIndex: 1, File: &buf[0], MaxFile: uint32(len(buf)),
+			InitialDir: initial, Title: title,
+			// OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT
+			Flags: 0x00080000 | 0x00001000 | 0x00000800 | 0x00000004 | 0x00000008 | 0x02000000,
+		}
+		ofn.StructSize = uint32(unsafe.Sizeof(ofn))
+		r, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+		if r == 0 {
+			if code, _, _ := procCommDlgExtendedErr.Call(); code != 0 {
+				ch <- result{"", fmt.Errorf("the file dialog failed (code %#x)", code)}
+				return
+			}
+			ch <- result{"", nil} // cancelled
+			return
+		}
+		ch <- result{windows.UTF16ToString(buf), nil}
+	}()
+	res := <-ch
+	return res.path, res.err
+}
+
+// utf16z encodes a string that already contains its own NUL separators.
+func utf16z(s string) []uint16 {
+	u := utf16.Encode([]rune(s))
+	return append(u, 0)
+}

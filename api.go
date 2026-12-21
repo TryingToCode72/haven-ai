@@ -19,13 +19,15 @@ import (
 )
 
 type App struct {
-	dataDir string
-	token   string
-	store   *Store
-	engine  *Engine
-	dl      *Downloader
-	web     fs.FS
-	port    int
+	dataDir  string
+	token    string
+	store    *Store
+	engine   *Engine
+	dl       *Downloader
+	imp      *Importer
+	previews previewStore
+	web      fs.FS
+	port     int
 
 	mu        sync.Mutex
 	cancels   map[string]context.CancelFunc
@@ -51,6 +53,13 @@ func (a *App) setCancel(chatID string, c context.CancelFunc) {
 	} else {
 		a.cancels[chatID] = c
 	}
+}
+
+func (a *App) isGenerating(chatID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.cancels[chatID]
+	return ok
 }
 
 func (a *App) generating() []string {
@@ -116,6 +125,9 @@ func (a *App) modelViews() []ModelView {
 	states := a.dl.States()
 	var out []ModelView
 	all := append([]CatalogModel{}, catalog...)
+	if os.Getenv("HAVEN_SHOW_TEST_MODEL") == "1" { // development: the tiny self-test model
+		all = append(all, testModel)
+	}
 	all = append(all, customModels(dir)...)
 	for _, m := range all {
 		v := ModelView{CatalogModel: m, Installed: fileComplete(dir, m.Main), VisionReady: m.Vision.Name != "" && fileComplete(dir, m.Vision)}
@@ -156,6 +168,7 @@ func (a *App) state() map[string]any {
 		"engine":     a.engine.Status(),
 		"models":     a.modelViews(),
 		"generating": a.generating(),
+		"import":     a.imp.State(),
 		"system": map[string]any{
 			"ramTotal": total, "ramAvail": avail, "cores": phys, "perfCores": perf, "logical": runtime.NumCPU(),
 			"diskFree": free, "os": runtime.GOOS, "dataDir": a.dataDir, "modelsDir": a.modelsDir(), "browserUI": a.browserUI,
@@ -277,7 +290,49 @@ func (a *App) routes() http.Handler {
 		}
 		writeJSON(w, out)
 	})
-	mux.HandleFunc("POST /api/chats", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.store.Create()) })
+	mux.HandleFunc("POST /api/chats", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, a.store.Create(r.URL.Query().Get("temp") == "1"))
+	})
+	mux.HandleFunc("POST /api/chats/{id}/branch", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			MessageID string `json:"messageId"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&in)
+		c, err := a.store.Branch(r.PathValue("id"), in.MessageID)
+		if err != nil {
+			httpError(w, 400, firstUpper(err.Error())+".")
+			return
+		}
+		writeJSON(w, c)
+	})
+	mux.HandleFunc("PATCH /api/chats/{id}/messages/{mid}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Version *int `json:"version"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&in)
+		if a.isGenerating(r.PathValue("id")) {
+			httpError(w, 409, "Wait for the answer to finish.")
+			return
+		}
+		var out Message
+		_, err := a.store.Mutate(r.PathValue("id"), false, func(c *Chat) error {
+			for i := range c.Messages {
+				if c.Messages[i].ID == r.PathValue("mid") {
+					if in.Version == nil || !c.Messages[i].showVersion(*in.Version) {
+						return errors.New("no such version")
+					}
+					out = c.Messages[i]
+					return nil
+				}
+			}
+			return errors.New("message not found")
+		})
+		if err != nil {
+			httpError(w, 400, firstUpper(err.Error())+".")
+			return
+		}
+		writeJSON(w, out)
+	})
 	mux.HandleFunc("GET /api/chats/{id}", func(w http.ResponseWriter, r *http.Request) {
 		c, ok := a.store.Get(r.PathValue("id"))
 		if !ok {
@@ -359,6 +414,53 @@ func (a *App) routes() http.Handler {
 		w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
 		io.WriteString(w, b.String())
 	})
+	mux.HandleFunc("GET /api/backup", func(w http.ResponseWriter, r *http.Request) { a.writeBackup(w) })
+	mux.HandleFunc("POST /api/restore", func(w http.ResponseWriter, r *http.Request) {
+		tmp, err := os.CreateTemp(a.dataDir, "restore-*.zip")
+		if err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+		defer os.Remove(tmp.Name())
+		_, err = io.Copy(tmp, http.MaxBytesReader(w, r.Body, 8<<30))
+		tmp.Close()
+		if err != nil {
+			httpError(w, 400, "Couldn't read the backup file.")
+			return
+		}
+		res, err := a.restoreBackup(tmp.Name())
+		if err != nil {
+			httpError(w, 400, firstUpper(err.Error())+".")
+			return
+		}
+		writeJSON(w, res)
+	})
+
+	// --- previews of HTML/SVG code from answers, in a locked-down sandbox ---
+	mux.HandleFunc("POST /api/preview", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			HTML string `json:"html"`
+			Lang string `json:"lang"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&in); err != nil {
+			httpError(w, 400, "bad preview")
+			return
+		}
+		writeJSON(w, map[string]string{"id": a.previews.put(in.HTML, in.Lang)})
+	})
+	mux.HandleFunc("GET /preview/{id}", func(w http.ResponseWriter, r *http.Request) {
+		html, ok := a.previews.get(r.PathValue("id"))
+		if !ok {
+			http.Error(w, "This preview has expired.", 404)
+			return
+		}
+		// No same-origin, no network: the code can draw and run, but can't reach Haven or the internet.
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, html)
+	})
+
 	mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, a.store.Search(r.URL.Query().Get("q")))
 	})
@@ -453,6 +555,101 @@ func (a *App) routes() http.Handler {
 	})
 
 	// --- models & engine ---
+	// --- importing a model file downloaded elsewhere ---
+	type pickReply struct {
+		Cancelled bool         `json:"cancelled,omitempty"`
+		Path      string       `json:"path,omitempty"`
+		Name      string       `json:"name,omitempty"`
+		Size      int64        `json:"size,omitempty"`
+		GGUF      bool         `json:"gguf"`
+		Match     *ImportMatch `json:"match,omitempty"`
+		SameDrive bool         `json:"sameDrive"`
+		Installed bool         `json:"installed"`
+		DiskFree  uint64       `json:"diskFree"`
+	}
+	describe := func(path, name string, size int64, head []byte) pickReply {
+		m := identifyModelFile(name, size)
+		rep := pickReply{Path: path, Name: name, Size: size, GGUF: looksLikeGGUF(head), Match: &m}
+		_ = os.MkdirAll(a.modelsDir(), 0o755)
+		if path != "" {
+			rep.SameDrive = sameVolume(path, a.modelsDir())
+		}
+		if st, err := os.Stat(filepath.Join(a.modelsDir(), m.Target)); err == nil && st.Size() == size && m.Part != "custom" {
+			rep.Installed = true
+		}
+		rep.DiskFree, _ = diskFree(a.modelsDir())
+		return rep
+	}
+	mux.HandleFunc("POST /api/models/import/pick", func(w http.ResponseWriter, r *http.Request) {
+		p, err := pickModelFile()
+		if errors.Is(err, errNoDialog) {
+			httpError(w, 501, "no file dialog")
+			return
+		}
+		if err != nil {
+			httpError(w, 500, firstUpper(err.Error())+".")
+			return
+		}
+		if p == "" {
+			writeJSON(w, pickReply{Cancelled: true})
+			return
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			httpError(w, 400, "Haven can't open that file.")
+			return
+		}
+		head := make([]byte, 4)
+		if f, err := os.Open(p); err == nil {
+			_, _ = io.ReadFull(f, head)
+			f.Close()
+		}
+		writeJSON(w, describe(p, fi.Name(), fi.Size(), head))
+	})
+	mux.HandleFunc("POST /api/models/import/check", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&in)
+		rep := describe("", filepath.Base(in.Name), in.Size, []byte("GGUF"))
+		rep.GGUF = strings.HasSuffix(strings.ToLower(in.Name), ".gguf")
+		writeJSON(w, rep)
+	})
+	mux.HandleFunc("POST /api/models/import", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Path        string `json:"path"`
+			Move        bool   `json:"move"`
+			AllowCustom bool   `json:"allowCustom"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
+		if err := a.imp.FromPath(in.Path, in.Move, in.AllowCustom); err != nil {
+			httpError(w, 400, firstUpper(err.Error())+".")
+			return
+		}
+		writeJSON(w, a.imp.State())
+	})
+	mux.HandleFunc("PUT /api/models/import/upload", func(w http.ResponseWriter, r *http.Request) {
+		name := filepath.Base(r.URL.Query().Get("name"))
+		if r.ContentLength <= 0 {
+			httpError(w, 411, "The file size is missing.")
+			return
+		}
+		if err := a.imp.FromStream(r.Body, name, r.ContentLength, r.URL.Query().Get("custom") == "1"); err != nil {
+			httpError(w, 400, firstUpper(err.Error())+".")
+			return
+		}
+		writeJSON(w, a.imp.State())
+	})
+	mux.HandleFunc("POST /api/models/import/cancel", func(w http.ResponseWriter, r *http.Request) {
+		a.imp.Cancel()
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/models/import/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		a.imp.Dismiss()
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/models/{id}/download", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.dl.Start(r.PathValue("id")); err != nil {
 			httpError(w, 400, err.Error())
@@ -564,6 +761,41 @@ func (a *App) routes() http.Handler {
 		static.ServeHTTP(w, r)
 	})
 	return a.guard(mux)
+}
+
+// previewStore keeps the last few previews in memory.
+type previewStore struct {
+	mu    sync.Mutex
+	items map[string]string
+	order []string
+}
+
+func (p *previewStore) put(src, lang string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.items == nil {
+		p.items = map[string]string{}
+	}
+	id := newID("p")
+	if lang == "svg" || (!strings.Contains(strings.ToLower(src), "<html") && strings.HasPrefix(strings.TrimSpace(src), "<svg")) {
+		src = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#fff}svg{max-width:100%;max-height:100vh}</style>` + src
+	} else if !strings.Contains(strings.ToLower(src), "<meta charset") {
+		src = `<meta charset="utf-8">` + src
+	}
+	p.items[id] = src
+	p.order = append(p.order, id)
+	for len(p.order) > 12 {
+		delete(p.items, p.order[0])
+		p.order = p.order[1:]
+	}
+	return id
+}
+
+func (p *previewStore) get(id string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, ok := p.items[id]
+	return s, ok
 }
 
 func clampF(v, lo, hi float64) float64 {
