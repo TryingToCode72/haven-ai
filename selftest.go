@@ -257,9 +257,18 @@ func selfTestImport(app *App, call func(method, path string, body io.Reader, cty
 	if err := os.WriteFile(src, bad, 0o644); err != nil {
 		return err
 	}
-	app.engine.Stop() // the engine may have loaded the downloaded file; Windows can't delete an open file
-	if err := os.Remove(installed); err != nil {
-		return err
+	// The engine may have loaded the downloaded file (it starts as a download finishes), and
+	// Windows can't delete an open file: stop it and retry for a moment.
+	for i := 0; ; i++ {
+		app.engine.Stop()
+		err := os.Remove(installed)
+		if err == nil {
+			break
+		}
+		if i == 20 {
+			return err
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	st, err := run(src)
 	if err != nil {
