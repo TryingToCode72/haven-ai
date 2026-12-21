@@ -17,7 +17,7 @@ import (
 )
 
 type ModelFile struct {
-	URL    string `json:"-"`
+	URL    string `json:"url,omitempty"`
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"-"`

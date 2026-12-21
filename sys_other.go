@@ -106,3 +106,14 @@ func openURL(u string) error {
 }
 
 func openFolder(p string) error { return openURL(p) }
+
+func sameDevice(a, b string) bool {
+	var sa, sb syscall.Stat_t
+	if syscall.Stat(a, &sa) != nil || syscall.Stat(b, &sb) != nil {
+		return false
+	}
+	return sa.Dev == sb.Dev
+}
+
+// pickModelFile: there is no native file dialog outside Windows; the page uses its own picker.
+func pickModelFile() (string, error) { return "", errNoDialog }

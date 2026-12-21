@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 //go:embed all:web
 var webRoot embed.FS
@@ -103,6 +103,7 @@ func main() {
 	if err != nil {
 		fatal("Haven can't open its data:\n" + err.Error())
 	}
+	go store.SweepOrphans()
 	tok := make([]byte, 24)
 	_, _ = rand.Read(tok)
 	webFS, _ := fs.Sub(webRoot, "web")
@@ -111,6 +112,7 @@ func main() {
 	}
 	app := &App{dataDir: dataDir, token: hex.EncodeToString(tok), store: store, web: webFS, cancels: map[string]context.CancelFunc{}}
 	app.engine = NewEngine(dataDir, engineZip)
+	app.imp = &Importer{app: app}
 	app.dl = NewDownloader(app.modelsDir, func(id string) {
 		// first model finished: select it and load it
 		st := app.store.Settings()

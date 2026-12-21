@@ -33,7 +33,7 @@ jobs:
             build/build-engine.sh windows
           fi
       - name: Unit checks
-        run: go vet -tags noengine ./... && GOOS=windows go vet ./...
+        run: go vet -tags noengine ./... && GOOS=windows go vet ./... && go test -tags noengine ./...
       - name: Build Haven.exe
         run: build/build.sh windows
       - uses: actions/upload-artifact@v4
@@ -78,6 +78,33 @@ jobs:
           for ($i = 0; $i -lt $b64.Length; $i += 4000) { Write-Output ("SHOTB64:" + $b64.Substring($i, [Math]::Min(4000, $b64.Length - $i))) }
           Get-Process | Where-Object { $_.ProcessName -match 'Haven|msedgewebview2' } | Select-Object ProcessName, Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}} | Format-Table
           Get-Content "$data\haven.log"
+      - name: Import a model file - the Windows file dialog opens and can be cancelled
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\haven-ui"
+          $inst = Get-Content "$data\instance.json" | ConvertFrom-Json
+          $job = Start-Job -ScriptBlock { param($port, $tok)
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/models/import/pick" -Headers @{ 'X-Haven-Token' = $tok } | ConvertTo-Json -Compress
+          } -ArgumentList $inst.port, $inst.token
+          Start-Sleep -Seconds 6
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+          $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]75)
+          $bmp.Save("$env:RUNNER_TEMP\dialog.jpg", $enc, $ep)
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:RUNNER_TEMP\dialog.jpg"))
+          for ($i = 0; $i -lt $b64.Length; $i += 4000) { Write-Output ("DLGB64:" + $b64.Substring($i, [Math]::Min(4000, $b64.Length - $i))) }
+          $ws = New-Object -ComObject WScript.Shell
+          $null = $ws.AppActivate('Import a model file')
+          Start-Sleep -Milliseconds 500
+          $ws.SendKeys('{ESC}')
+          $r = Wait-Job $job -Timeout 30 | Receive-Job
+          Write-Output "PICK RESULT: $r"
+          Get-Content "$data\haven.log" -Tail 20
+          if ("$r" -notmatch 'cancelled') { exit 1 }
           Stop-Process -Name Haven -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()

@@ -3,6 +3,8 @@ import { $, $$, api, esc, icon, toast, fmtBytes, fmtDuration, groupLabel, initTo
   confirmDialog, promptDialog, copyText, anyDialogOpen, closeTopDialog, token } from './util.js';
 import { renderMarkdown } from './md.js';
 import { openSettings, openModels, openSearch, openShortcuts, renderOnboarding, modelMeter } from './panels.js';
+import { openImport, importBusy } from './importer.js';
+import { STYLES, styleOf, canSpeak, speak, speakingNow, stopSpeaking, previewable, openPreview, printChat } from './extras.js';
 
 export const S = {
   settings: null, engine: { state: 'off' }, models: [], system: {}, version: '',
@@ -14,6 +16,8 @@ export const S = {
   editing: null,          // message id being edited
   narrow: false,
   draft: '',
+  temp: false,            // the next new chat is temporary
+  import: null,           // a model file import in progress
 };
 window.__haven = S; // handy for debugging
 
@@ -22,7 +26,7 @@ export async function refreshState() {
   try {
     const st = await api('state');
     const prevEngine = S.engine.state;
-    Object.assign(S, { settings: st.settings, engine: st.engine, models: st.models, system: st.system, version: st.version });
+    Object.assign(S, { settings: st.settings, engine: st.engine, models: st.models, system: st.system, version: st.version, import: st.import || null });
     applyTheme();
     if (S.view === 'onboarding' || needsOnboarding()) renderOnboardingIfNeeded();
     else { renderModelCard(); renderTopbar(); if (prevEngine !== S.engine.state) renderBanner(); }
@@ -30,7 +34,7 @@ export async function refreshState() {
   } catch (e) { /* server restarting: try again on next tick */ }
 }
 function pollLoop() {
-  const busy = S.engine.state === 'loading' || S.engine.state === 'extracting' || S.models.some(m => m.download && ['downloading', 'verifying', 'queued'].includes(m.download.phase));
+  const busy = importBusy() || S.engine.state === 'loading' || S.engine.state === 'extracting' || S.models.some(m => m.download && ['downloading', 'verifying', 'queued'].includes(m.download.phase));
   setTimeout(async () => { await refreshState(); pollLoop(); }, busy ? 700 : 3000);
 }
 
@@ -181,15 +185,18 @@ export function renderTopbar() {
   const m = currentModel();
   const closed = S.settings.sidebarClosed;
   const title = S.chat?.messages?.length ? S.chat.title : '';
+  const temp = S.chat ? S.chat.temp : S.temp;
   bar.innerHTML = `
     ${closed ? `<button class="icon-btn" data-act="toggle-side" data-tip="Open sidebar" data-key="Ctrl+B" aria-label="Open sidebar">${icon('sidebar')}</button>
       <button class="icon-btn" data-act="new-chat" data-tip="New chat" data-key="Ctrl+N" aria-label="New chat">${icon('edit')}</button>` : ''}
     <div class="title-wrap">
       <button class="model-picker" data-act="model-picker" aria-haspopup="menu" aria-label="Model: ${esc(m?.name || 'none')}">
         <span>${esc(m?.name || 'Choose a model')}</span>${icon('chevronDown', 16)}</button>
-      ${title ? `<button class="chat-title" data-act="rename" data-tip="Rename">${esc(title)}</button>` : ''}
+      ${temp ? `<span class="temp-badge">${icon('ghost', 14)}Temporary</span>` : title ? `<button class="chat-title" data-act="rename" data-tip="Rename">${esc(title)}</button>` : ''}
     </div>
-    ${title ? `<button class="icon-btn" data-act="export" data-tip="Export as Markdown" aria-label="Export chat">${icon('share')}</button>
+    ${!title ? `<button class="icon-btn temp-toggle" data-act="temp" aria-pressed="${!!temp}" data-tip="${temp ? 'Turn off temporary chat' : 'Temporary chat: not saved to your history'}" aria-label="Temporary chat">${icon('ghost')}</button>` : ''}
+    ${title && temp ? `<button class="icon-btn" data-act="print" data-tip="Print or save as PDF" data-key="Ctrl+P" aria-label="Print or save as PDF">${icon('printer')}</button>` : ''}
+    ${title && !temp ? `<button class="icon-btn" data-act="export" data-tip="Export as Markdown" aria-label="Export chat">${icon('share')}</button>
       <button class="icon-btn" data-act="top-menu" data-tip="More" aria-label="More options" aria-haspopup="menu">${icon('more')}</button>` : ''}`;
 }
 
@@ -261,12 +268,14 @@ export function renderContent() {
   const empty = !S.chat || !S.chat.messages.length;
   const streaming = S.chatId && S.streams[S.chatId];
   $('.main')?.classList.toggle('home', empty && !streaming);
+  $('.main')?.classList.toggle('is-temp', !!(S.chat ? S.chat.temp : S.temp));
   if (empty && !streaming) {
     c.style.cssText = 'flex:1;display:flex;flex-direction:column;min-height:0';
-    c.innerHTML = `<div class="hero">
+    c.innerHTML = `<div class="hero${S.temp ? ' temp' : ''}">
         <img class="mark-lg" src="mark.svg" alt="">
-        <h1>${esc(greeting())}</h1>
-        <p class="sub">What can I help you with?</p>
+        ${S.temp ? `<h1>Temporary chat</h1>
+        <p class="sub">${icon('ghost', 16)}Not saved to your history. Haven forgets it when you leave.</p>` : `<h1>${esc(greeting())}</h1>
+        <p class="sub">What can I help you with?</p>`}
         ${composerHTML()}
         <div class="suggests">${SUGGESTIONS.map((s, i) => `<button class="suggest" data-act="suggest" data-i="${i}">${icon(s.icon, 16)}${esc(s.label)}</button>`).join('')}</div>
         <div class="privacy-note">${icon('lock', 14)}Private: everything stays on this PC, even without internet.</div>
@@ -333,6 +342,7 @@ export function renderComposerRow() {
   row.innerHTML = `
     <button class="round-btn" data-act="attach" data-tip="Attach files or pictures" aria-label="Attach files">${icon('plus', 18)}</button>
     ${m?.think ? `<button class="pill" data-act="think" aria-pressed="${S.think}" data-tip="Think step by step before answering. Better for maths, logic and code, but slower.">${icon('bulb', 16)}Think</button>` : ''}
+    <button class="pill" data-act="style" aria-haspopup="menu" aria-pressed="${!!S.settings.style}" data-tip="Answer style">${icon(styleOf(S.settings.style).icon, 16)}${S.settings.style ? esc(styleOf(S.settings.style).label) : 'Style'}</button>
     <span class="grow"></span>
     ${live ? `<button class="send-btn stop" data-act="stop" data-tip="Stop" data-key="Esc" aria-label="Stop answering">${icon('stop', 14)}</button>`
       : `<button class="send-btn" data-act="send" ${canSend ? '' : 'disabled'} aria-label="Send message" data-tip="Send" data-key="Enter">${icon('arrowUp', 18)}</button>`}`;
@@ -394,19 +404,26 @@ export async function upload(file) {
 
 // ---------- thread ----------
 function userMsgHTML(m) {
+  const key = msgKey(m);
   const atts = (m.attachments || []).length ? `<div class="atts">${m.attachments.map(a => attHTML(a, S.chatId)).join('')}</div>` : '';
   if (S.editing === m.id) {
-    return `<div class="msg user" data-id="${m.id}">${atts}<div class="edit-box"><textarea aria-label="Edit message">${esc(m.content)}</textarea>
+    return `<div class="msg user" data-id="${m.id}" data-key="${key}">${atts}<div class="edit-box"><textarea aria-label="Edit message">${esc(m.content)}</textarea>
       <div class="row"><button class="btn btn-ghost btn-sm" data-act="edit-cancel">Cancel</button><button class="btn btn-primary btn-sm" data-act="edit-save">Send</button></div></div></div>`;
   }
   const busy = !!S.streams[S.chatId];
-  return `<div class="msg user" data-id="${m.id}">${atts}
+  return `<div class="msg user" data-id="${m.id}" data-key="${key}">${atts}
     ${m.content ? `<div class="bubble" dir="auto">${esc(m.content)}</div>` : ''}
     <div class="tools">
       <button class="icon-btn sm" data-act="copy-msg" data-tip="Copy" aria-label="Copy message">${icon('copy', 15)}</button>
       ${busy ? '' : `<button class="icon-btn sm" data-act="edit" data-tip="Edit" aria-label="Edit message">${icon('pencil', 15)}</button>`}
       <button class="icon-btn sm" data-act="remember" data-tip="Save to memory" aria-label="Save to memory">${icon('memory', 15)}</button>
     </div></div>`;
+}
+
+// msgKey changes whenever a message's HTML would change, so the thread can be patched in place.
+function msgKey(m, isLast) {
+  if (m.role === 'user') return `${m.id}|u|${S.editing === m.id ? 'e' : ''}|${S.streams[S.chatId] ? 'b' : ''}`;
+  return `${m.id}|a|${isLast ? 'l' : ''}|${m.cur || 0}|${(m.versions || []).length}|${canSpeak() ? 's' : ''}|${m.error || ''}`.slice(0, 200);
 }
 
 function thinkHTML(m, live) {
@@ -423,43 +440,96 @@ function aiMsgHTML(m, isLast) {
   const note = m.error && m.content && isLast && /length limit/.test(m.error) ? `<div class="msg-note info">${icon('info', 16)}<span style="flex:1">The answer reached its length limit.</span><button class="btn btn-sm btn-outline" data-act="continue">Continue</button></div>`
     : m.error ? `<div class="msg-note error" role="alert">${icon('alert', 16)}<span>${esc(m.error)}</span></div>`
     : m.stopped ? `<div class="msg-note info">${icon('stop', 14)}<span>Stopped.</span></div>` : '';
-  return `<div class="msg ai${isLast ? ' last' : ''}" data-id="${m.id}">
+  const nv = (m.versions || []).length, cur = (m.cur || 0) + 1;
+  const pager = nv > 1 ? `<span class="pager" role="group" aria-label="Answer versions">
+      <button class="icon-btn sm" data-act="ver" data-to="${cur - 2}" ${cur <= 1 ? 'disabled' : ''} aria-label="Previous version">${icon('chevronLeft', 15)}</button>
+      <span class="pg-n">${cur} / ${nv}</span>
+      <button class="icon-btn sm" data-act="ver" data-to="${cur}" ${cur >= nv ? 'disabled' : ''} aria-label="Next version">${icon('chevronRight', 15)}</button></span>` : '';
+  const speakingThis = speakingNow() === m.id;
+  return `<div class="msg ai${isLast ? ' last' : ''}" data-id="${m.id}" data-key="${msgKey(m, isLast)}">
     <div class="ai-mark"><img src="mark.svg" alt=""><span class="glow"></span></div>
     <div class="ai-body">${thinkHTML(m)}<div class="md">${renderMarkdown(m.content)}</div>${note}
       <div class="msg-actions">
+        ${pager}
         ${m.content ? `<button class="icon-btn sm" data-act="copy-msg" data-tip="Copy" aria-label="Copy answer">${icon('copy', 15)}</button>` : ''}
-        ${isLast ? `<button class="icon-btn sm" data-act="regen" data-tip="Try again" aria-label="Regenerate answer">${icon('refresh', 15)}</button>` : ''}
+        ${m.content && canSpeak() ? `<button class="icon-btn sm speak-btn${speakingThis ? ' on' : ''}" data-act="speak" data-tip="${speakingThis ? 'Stop reading' : 'Read aloud'}" aria-pressed="${speakingThis}" aria-label="Read aloud">${icon(speakingThis ? 'stop' : 'volume', 15)}</button>` : ''}
+        ${isLast ? `<button class="icon-btn sm" data-act="regen" data-tip="Try again${nv ? ' (keeps this version)' : ''}" aria-label="Regenerate answer">${icon('refresh', 15)}</button>` : ''}
+        ${m.content && !S.chat?.temp ? `<button class="icon-btn sm" data-act="branch" data-tip="Branch into a new chat from here" aria-label="Branch into a new chat">${icon('branch', 15)}</button>` : ''}
         ${stats ? `<span class="stats">${stats}</span>` : ''}
       </div></div></div>`;
 }
 
 function liveHTML(s) {
-  return `<div class="msg ai live" data-id="${s.asst.id}" id="live">
+  return `<div class="msg ai live" data-id="${s.asst.id}" data-key="live" id="live">
     <div class="ai-mark"><img src="mark.svg" alt=""><span class="glow"></span></div>
     <div class="ai-body"><div class="live-think"></div><div class="status-line"></div><div class="md"></div></div></div>`;
 }
 
-export function renderThread() {
-  const th = $('.thread');
-  if (!th || !S.chat) return;
+// threadItems lists what the thread should show, each with a key and a way to draw it.
+function threadItems() {
   const msgs = S.chat.messages;
   const s = S.streams[S.chatId];
   let lastAi = -1;
   msgs.forEach((m, i) => { if (m.role === 'assistant') lastAi = i; });
-  let html = '';
-  msgs.forEach((m, i) => {
-    html += m.role === 'user' ? userMsgHTML(m) : aiMsgHTML(m, i === lastAi && i === msgs.length - 1 && !s);
+  const items = msgs.map((m, i) => {
+    const last = i === lastAi && i === msgs.length - 1 && !s;
+    return m.role === 'user' ? { id: m.id, key: msgKey(m), html: () => userMsgHTML(m) } : { id: m.id, key: msgKey(m, last), html: () => aiMsgHTML(m, last) };
   });
   if (s) {
-    if (!msgs.find(m => m.id === s.user.id)) html += userMsgHTML(s.user);
-    html += liveHTML(s);
+    if (!msgs.find(m => m.id === s.user.id)) items.push({ id: s.user.id, key: msgKey(s.user), html: () => userMsgHTML(s.user) });
+    items.push({ id: s.asst.id, key: 'live', html: () => liveHTML(s) });
   }
-  th.innerHTML = html;
+  return items;
+}
+
+// renderThread draws the whole thread (opening a chat). Later changes go through
+// patchThread, which only touches messages that changed, so the view never jumps.
+export function renderThread() {
+  const th = $('.thread');
+  if (!th || !S.chat) return;
+  th.innerHTML = threadItems().map(x => x.html()).join('');
+  afterThreadDraw(th);
+}
+
+export function patchThread() {
+  const th = $('.thread');
+  if (!th || !S.chat) return;
+  const sc = $('.scroller'), top = sc?.scrollTop;
+  const items = threadItems();
+  const nodes = [...th.children];
+  const known = new Set(nodes.map(n => n.dataset.id));
+  const make = it => {
+    const t = document.createElement('template');
+    t.innerHTML = it.html().trim();
+    const n = t.content.firstElementChild;
+    if (known.has(it.id) || it.key === 'live' && known.has('live')) n.classList.add('quiet'); // no entrance animation for a redraw
+    return n;
+  };
+  let i = 0;
+  for (; i < items.length; i++) {
+    const n = nodes[i], it = items[i];
+    if (!n) break;
+    if (n.dataset.id === it.id || (it.key === 'live' && n.id === 'live')) {
+      if (n.dataset.key !== it.key) {
+        const open = n.querySelector('.think.open');
+        const nn = make(it);
+        n.replaceWith(nn);
+        if (open) nn.querySelector('.think')?.classList.add('open');
+      }
+    } else break;
+  }
+  nodes.slice(i).forEach(n => n.remove());
+  for (; i < items.length; i++) th.append(make(items[i]));
+  if (sc && !stick) sc.scrollTop = top;
+  afterThreadDraw(th);
+}
+
+function afterThreadDraw(th) {
   // pictures load after layout: keep the view pinned to the newest message
   $$('img', th).forEach(img => { if (!img.complete) img.addEventListener('load', () => scrollToEnd(), { once: true }); });
-  if (s) updateLive(true);
+  if (S.streams[S.chatId]) updateLive(true);
   const ed = $('.edit-box textarea', th);
-  if (ed) { autosize(ed); ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+  if (ed && document.activeElement !== ed) { autosize(ed); ed.focus({ preventScroll: true }); ed.setSelectionRange(ed.value.length, ed.value.length); ed.closest('.msg').scrollIntoView({ block: 'nearest' }); }
 }
 
 // ---------- scrolling ----------
@@ -537,7 +607,7 @@ export async function send(opts = {}) {
   if (S.chatId && S.streams[S.chatId]) return;
 
   if (!S.chat) {
-    S.chat = await api('chats', { method: 'POST' });
+    S.chat = await api('chats' + (S.temp ? '?temp=1' : ''), { method: 'POST' });
     S.chatId = S.chat.id;
   }
   const chatId = S.chatId;
@@ -550,6 +620,7 @@ export async function send(opts = {}) {
     user: { id: 'pending', role: 'user', content, attachments: atts },
     asst: { id: 'live', role: 'assistant', content: '', reasoning: '' },
     status: { s: 'start' },
+    temp: !!S.chat.temp,
     hasImage: atts.some(a => a.kind === 'image') || (S.chat.messages || []).some(x => (x.attachments || []).some(a => a.kind === 'image')),
   };
   // local optimistic view
@@ -563,7 +634,12 @@ export async function send(opts = {}) {
   S.streams[chatId] = stream;
   S.editing = null;
   stick = true;
-  renderContent();
+  if ($('.thread')) {
+    patchThread();
+    const ta = $('#prompt'); if (ta) { ta.value = ''; autosize(ta); }
+    renderAttachments(); renderComposerRow();
+    scrollToEnd(true);
+  } else renderContent();
   renderSidebar();
 
   const body = { content, attachments: atts, think: S.think && !!m.think, regenerate: !!opts.regenerate, editId: opts.editId || '' };
@@ -599,9 +675,9 @@ function handleEvent(s, ev) {
         S.chat.title = ev.title;
         const live = $('#live'); if (live) live.dataset.id = s.asst.id;
         renderTopbar();
-        const pend = $('.msg.user[data-id="pending"]'); if (pend) pend.dataset.id = ev.user.id;
+        const pend = $('.msg.user[data-id="pending"]'); if (pend) { pend.dataset.id = ev.user.id; pend.dataset.key = msgKey(ev.user); }
       }
-      upsertChatSummary(s.chatId, ev.title);
+      if (!s.temp) upsertChatSummary(s.chatId, ev.title);
       break;
     case 'status':
       s.status = { ...ev, at: Date.now() };
@@ -641,13 +717,13 @@ function finishStream(s, msg) {
       S.chat.messages.push(msg);
     }
     const keep = stick;
-    renderThread();
+    patchThread();
     renderComposerRow();
     if (keep) scrollToEnd(true);
     $('#prompt')?.focus({ preventScroll: true });
   }
   renderSidebar();
-  loadChats().catch(() => { });
+  if (!S.chat?.temp || S.chatId !== s.chatId) loadChats().catch(() => { });
 }
 
 export function stop() {
@@ -657,8 +733,17 @@ export function stop() {
 }
 
 // ---------- chat navigation ----------
+// A temporary chat is deleted as soon as you leave it.
+function leaveTemp() {
+  const c = S.chat;
+  if (!c?.temp) return;
+  if (S.streams[c.id]) { stop(); S.streams[c.id].ctrl.abort(); delete S.streams[c.id]; }
+  api('chats/' + c.id, { method: 'DELETE' }).catch(() => { });
+}
+
 export async function openChat(id) {
   if (id === S.chatId && S.chat) return;
+  leaveTemp(); S.temp = false;
   try {
     S.chat = await api('chats/' + id);
     S.chatId = id; S.editing = null;
@@ -668,7 +753,10 @@ export async function openChat(id) {
   } catch (e) { toast(e.message, 'alert'); loadChats(); }
 }
 
-export function newChat() {
+export function newChat(temp = false) {
+  if (S.chat?.messages?.length || S.chat?.temp) leaveTemp();
+  S.temp = temp;
+  stopSpeaking();
   S.chat = null; S.chatId = null; S.editing = null; S.att = []; S.draft = '';
   S.think = !!S.settings.thinkDefault && !!currentModel()?.think;
   renderTopbar(); renderSidebar(); renderContent();
@@ -711,12 +799,53 @@ function chatMenu(anchor, id) {
     { label: 'Rename', icon: 'pencil', act: () => renameChat(id) },
     { label: c?.pinned ? 'Unpin' : 'Pin to top', icon: c?.pinned ? 'pinOff' : 'pin', act: () => pinChat(id, !c?.pinned) },
     { label: 'Export as Markdown', icon: 'share', act: () => exportChat(id) },
+    ...(id === S.chatId ? [{ label: 'Print or save as PDF', icon: 'printer', act: printChat }] : []),
     { sep: true },
     { label: 'Delete', icon: 'trash', danger: true, act: () => deleteChat(id) },
   ], { align: 'left' });
 }
 
-function startEdit(id) { S.editing = id; renderThread(); }
+function startEdit(id) { S.editing = id; patchThread(); }
+
+async function showVersion(msg, to) {
+  try {
+    const m = await api(`chats/${S.chatId}/messages/${msg.id}`, { method: 'PATCH', body: { version: to } });
+    const i = S.chat.messages.findIndex(x => x.id === msg.id);
+    if (i >= 0) S.chat.messages[i] = m;
+    if (speakingNow() === msg.id) stopSpeaking();
+    patchThread();
+  } catch (e) { toast(e.message, 'alert'); }
+}
+
+async function branchFrom(msg) {
+  try {
+    const c = await api(`chats/${S.chatId}/branch`, { method: 'POST', body: { messageId: msg.id } });
+    await loadChats();
+    await openChat(c.id);
+    toast('Branched into a new chat. The original is unchanged.', 'branch');
+  } catch (e) { toast(e.message, 'alert'); }
+}
+
+function styleMenu(anchor) {
+  const cur = S.settings.style || '';
+  showMenu(anchor, [{ header: true, label: 'Answer style' }, ...STYLES.map(st => ({
+    html: `<span class="tick">${st.id === cur ? icon('check', 18) : ''}</span><span style="flex:1;min-width:0"><span class="nm">${icon(st.icon, 15)}${esc(st.label)}</span><span class="ds">${esc(st.desc)}</span></span>`,
+    act: async () => { await saveSettings({ style: st.id }); renderComposerRow(); if (st.id !== cur) toast(st.id ? `Answers will be ${st.label.toLowerCase()}` : 'Back to normal answers', st.icon); },
+  }))], { cls: 'style-menu', above: true });
+}
+
+// read-aloud buttons follow the speech state; voices arrive a moment after start
+window.addEventListener('haven:speech', () => {
+  const id = speakingNow();
+  $$('.speak-btn').forEach(b => {
+    const on = b.closest('.msg')?.dataset.id === id;
+    if (b.classList.contains('on') === on) return;
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+    b.dataset.tip = on ? 'Stop reading' : 'Read aloud';
+    b.innerHTML = icon(on ? 'stop' : 'volume', 15);
+  });
+});
+window.addEventListener('haven:voices', () => patchThread());
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
@@ -771,7 +900,18 @@ document.addEventListener('click', async e => {
     case 'regen': send({ regenerate: true }); break;
     case 'continue': send({ content: 'Continue exactly where you stopped.' }); break;
     case 'edit': if (msg) startEdit(msg.id); break;
-    case 'edit-cancel': S.editing = null; renderThread(); break;
+    case 'edit-cancel': S.editing = null; patchThread(); break;
+    case 'ver': if (msg) showVersion(msg, +a.dataset.to); break;
+    case 'branch': if (msg) branchFrom(msg); break;
+    case 'speak': if (msg) speak(msg.id, msg.content); break;
+    case 'style': styleMenu(a); break;
+    case 'temp': newChat(!S.temp); break;
+    case 'print': printChat(); break;
+    case 'preview-code': {
+      const cb = a.closest('.code-block');
+      openPreview(cb.querySelector('code').innerText, cb.querySelector('.lang')?.textContent || 'html');
+      break;
+    }
     case 'edit-save': {
       const v = a.closest('.edit-box').querySelector('textarea').value.trim();
       if (v && msg) send({ editId: msg.id, content: v });
@@ -790,13 +930,15 @@ document.addEventListener('keydown', e => {
   const t = e.target;
   if (t.closest?.('.chat-row') && (e.key === 'Enter' || e.key === ' ') && t.classList.contains('chat-row')) { e.preventDefault(); openChat(t.dataset.id); }
   if (t.closest?.('.edit-box') && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); t.closest('.edit-box').querySelector('[data-act="edit-save"]').click(); }
-  if (t.closest?.('.edit-box') && e.key === 'Escape') { e.preventDefault(); S.editing = null; renderThread(); return; }
+  if (t.closest?.('.edit-box') && e.key === 'Escape') { e.preventDefault(); S.editing = null; patchThread(); return; }
   const ctrl = e.ctrlKey || e.metaKey;
   if (ctrl && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); if (!anyDialogOpen()) newChat(); }
   else if (ctrl && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!anyDialogOpen()) openSearch(); }
   else if (ctrl && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSidebar(); }
   else if (ctrl && e.key === ',') { e.preventDefault(); if (!anyDialogOpen()) openSettings(); }
   else if (ctrl && e.key === '/') { e.preventDefault(); if (!anyDialogOpen()) openShortcuts(); }
+  else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); if (!anyDialogOpen()) newChat(true); }
+  else if (ctrl && e.key.toLowerCase() === 'p') { e.preventDefault(); if (!anyDialogOpen() && S.chat?.messages?.length) printChat(); }
   else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'c') {
     e.preventDefault();
     const last = [...(S.chat?.messages || [])].reverse().find(m => m.role === 'assistant' && m.content);
@@ -811,12 +953,12 @@ document.addEventListener('keydown', e => {
 // drag & drop files
 let dragDepth = 0, dropEl = null;
 window.addEventListener('dragenter', e => {
-  if (S.view !== 'chat' || !e.dataTransfer?.types?.includes('Files')) return;
+  if (S.view !== 'chat' || anyDialogOpen() || !e.dataTransfer?.types?.includes('Files')) return;
   dragDepth++;
   if (!dropEl) {
     dropEl = document.createElement('div');
     dropEl.className = 'drop';
-    dropEl.innerHTML = `<div class="box">${icon('fileUp', 34)}<b>Drop files to attach</b><small>Pictures, PDF, Word, Excel, PowerPoint, text and code</small></div>`;
+    dropEl.innerHTML = `<div class="box">${icon('fileUp', 34)}<b>Drop files to attach</b><small>Pictures, PDF, Word, Excel, PowerPoint, text and code. Drop a .gguf model file to import it.</small></div>`;
     document.body.append(dropEl);
   }
 });
@@ -824,8 +966,11 @@ window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth =
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => {
   e.preventDefault(); dragDepth = 0; dropEl?.remove(); dropEl = null;
-  if (S.view !== 'chat') return;
-  [...(e.dataTransfer?.files || [])].forEach(upload);
+  const files = [...(e.dataTransfer?.files || [])];
+  const model = files.find(f => /\.gguf$/i.test(f.name));
+  if (model) { if (!anyDialogOpen()) openImport(model); return; } // a model file: import it
+  if (S.view !== 'chat' || anyDialogOpen()) return;
+  files.forEach(upload);
 });
 
 async function rememberDialog(text) {

@@ -79,6 +79,10 @@ func (a *App) systemPrompt(m CatalogModel, st Settings, hasVision bool) string {
 	if !hasVision {
 		b.WriteString("\nYou can't see images in this conversation.")
 	}
+	if s, ok := styles[st.Style]; ok {
+		b.WriteString("\n\nAnswer style: ")
+		b.WriteString(s)
+	}
 	if n := strings.TrimSpace(st.Name); n != "" {
 		fmt.Fprintf(&b, "\nThe user's name is %s.", n)
 	}
@@ -94,6 +98,14 @@ func (a *App) systemPrompt(m CatalogModel, st Settings, hasVision bool) string {
 		}
 	}
 	return b.String()
+}
+
+// styles change how answers are written (chosen from the composer).
+var styles = map[string]string{
+	"concise":     "Be brief. Give the answer first in as few words as it needs, then stop. No introductions, no summaries, no follow-up offers.",
+	"explanatory": "Teach. Explain the reasoning step by step, define terms the first time they appear, and add a short example where it helps understanding.",
+	"formal":      "Write in a clear, professional and polished tone suitable for business documents. Use complete sentences and avoid slang and emoji.",
+	"simple":      "Use plain, everyday words and short sentences, as if writing for someone reading in their second language. Avoid jargon; if a technical term is needed, explain it.",
 }
 
 // estimateTokens is deliberately conservative (about 3 characters per token).
@@ -243,11 +255,16 @@ func (a *App) generate(w http.ResponseWriter, r *http.Request, chatID string) {
 
 	// 1. record the user's turn
 	var userMsg Message
+	var prevAnswer *Message // the answer being regenerated: it becomes an earlier version
 	chat, err := a.store.Mutate(chatID, true, func(c *Chat) error {
 		switch {
 		case req.Regenerate:
 			// drop everything after the last user message
 			for len(c.Messages) > 0 && c.Messages[len(c.Messages)-1].Role != "user" {
+				if prevAnswer == nil && c.Messages[len(c.Messages)-1].Content != "" {
+					p := c.Messages[len(c.Messages)-1]
+					prevAnswer = &p
+				}
 				c.Messages = c.Messages[:len(c.Messages)-1]
 			}
 			if len(c.Messages) == 0 {
@@ -324,7 +341,7 @@ func (a *App) generate(w http.ResponseWriter, r *http.Request, chatID string) {
 		}
 		out.send(event{"t": "status", "s": s, "expect": a.engine.Status().ExpectSecs})
 		if err := a.engine.WaitReady(ctx); err != nil {
-			a.finishWithError(chatID, asst, out, err)
+			a.finishWithError(chatID, asst, prevAnswer, out, err)
 			return
 		}
 	}
@@ -367,7 +384,7 @@ func (a *App) generate(w http.ResponseWriter, r *http.Request, chatID string) {
 	start := time.Now()
 	resp, err := http.DefaultClient.Do(hreq)
 	if err != nil {
-		a.finishWithError(chatID, asst, out, err)
+		a.finishWithError(chatID, asst, prevAnswer, out, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -387,7 +404,7 @@ func (a *App) generate(w http.ResponseWriter, r *http.Request, chatID string) {
 		if strings.Contains(msg, "exceeds the available context") || strings.Contains(msg, "context size") {
 			msg = "This conversation is too long for the model's memory. Start a new chat, or raise the memory size in Settings."
 		}
-		a.finishWithError(chatID, asst, out, errors.New(msg))
+		a.finishWithError(chatID, asst, prevAnswer, out, errors.New(msg))
 		return
 	}
 
@@ -501,21 +518,37 @@ func (a *App) generate(w http.ResponseWriter, r *http.Request, chatID string) {
 	if asst.Content == "" && asst.Reasoning == "" && asst.Error == "" && !stopped {
 		asst.Error = "The model returned an empty answer. Try again."
 	}
-	saved, _ := a.store.Mutate(chatID, true, func(c *Chat) error {
+	if asst.Content != "" {
+		asst = addVersion(prevAnswer, asst)
+	} else if prevAnswer != nil {
+		// nothing new came out: keep the earlier answer, with a note
+		keep := *prevAnswer
+		keep.Error = asst.Error
+		if keep.Error == "" && stopped {
+			keep.Error = "Stopped before a new answer was written. This is the earlier answer."
+		}
+		asst = keep
+	}
+	_, _ = a.store.Mutate(chatID, true, func(c *Chat) error {
 		c.Messages = append(c.Messages, asst)
 		return nil
 	})
-	_ = saved
 	// the client may have gone away when stopped; write anyway (ignored if closed)
 	out.send(event{"t": "done", "message": asst})
 }
 
-func (a *App) finishWithError(chatID string, asst Message, out sse, err error) {
+func (a *App) finishWithError(chatID string, asst Message, prev *Message, out sse, err error) {
 	if errors.Is(err, context.Canceled) {
 		asst.Stopped = true
 		asst.Error = ""
 	} else {
 		asst.Error = err.Error()
+	}
+	if prev != nil {
+		// regenerating failed: the earlier answer stays
+		keep := *prev
+		keep.Error = asst.Error
+		asst = keep
 	}
 	_, _ = a.store.Mutate(chatID, true, func(c *Chat) error {
 		c.Messages = append(c.Messages, asst)

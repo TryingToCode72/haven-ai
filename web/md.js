@@ -56,7 +56,8 @@ const renderer = {
   code({ text, lang }) {
     const l = (lang || '').trim().split(/\s+/)[0].toLowerCase();
     return `<div class="code-block"><div class="code-head"><span class="lang">${esc(l || 'text')}</span>` +
-      `<button class="btn btn-ghost btn-sm" data-act="copy-code">${icon('copy', 14)}<span>Copy</span></button></div>` +
+      `<span class="code-acts">${['html', 'svg', 'xml'].includes(l) ? `<button class="btn btn-ghost btn-sm" data-act="preview-code">${icon('eye', 14)}<span>Preview</span></button>` : ''}` +
+      `<button class="btn btn-ghost btn-sm" data-act="copy-code">${icon('copy', 14)}<span>Copy</span></button></span></div>` +
       `<pre><code class="hljs">${highlight(text, l)}</code></pre></div>`;
   },
   table(token) {
